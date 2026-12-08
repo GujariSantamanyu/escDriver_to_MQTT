@@ -182,10 +182,10 @@ std::string MQTTPayload::Build(
 }
 
 std::string MQTTPayload::BuildTopic(
-    const std::string& siteId,
+    const std::string& domain,
     const std::string& set,
     const std::string& node)
 {
-    return "siteapi.from/" + siteId + "/" + set + "/" + node +
+    return "siteapi/" + domain + "/from/" + set + "/" + node +
         "/escalator_v1/status";
 }

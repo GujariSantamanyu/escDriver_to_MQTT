@@ -17,6 +17,7 @@
 #include "SimpleSerialComm.h"
 #include "MessageCodec.h"
 #include "EscalatorStatus.h"
+#include "mqttclient.h"
 #include <map>
 
 class Driver {
@@ -31,9 +32,15 @@ class Driver {
 
     SimpleSerialComm serialComm_;      ///< Serial communication interface
     MessageCodec messageCodec_;        ///< Message encoding/decoding
+    MqttClient mqttClient_;
     std::map<uint8, EscalatorStatus> escalatorData_;  ///< Cached escalator status
     uint32 pollIntervalMs_;            ///< Polling interval in milliseconds
     uint32 pollCount_;                 ///< Number of polls performed
+    std::string mqttDomain_;
+    std::string mqttSet_;
+    std::string equipmentNumber_;
+
+    bool SetupMqtt();
 
  public:
     Driver();

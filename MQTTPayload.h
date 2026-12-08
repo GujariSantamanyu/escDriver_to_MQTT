@@ -25,7 +25,7 @@ public:
         const std::vector<DataPointReply>& dataPoints);
 
     static std::string BuildTopic(
-        const std::string& siteId,
+        const std::string& domain,
         const std::string& set,
         const std::string& node);
 

@@ -7,6 +7,7 @@ LDFLAGS = -lpthread
 
 SOURCES = Driver.cpp \
           MQTTPayload.cpp \
+          mqttclient.cpp \
           main.cpp
 
 OBJECTS = $(SOURCES:.cpp=.o)
@@ -18,7 +19,7 @@ BINFILENAME = escDriver_to_MQTT
 all: $(BINFILENAME)
 
 $(BINFILENAME): $(OBJECTS)
-	$(CXX) $(CXXFLAGS) -o $@ $(OBJECTS) $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) -o $@ $(OBJECTS) -lpaho-mqttpp3 -lpaho-mqtt3as $(LDFLAGS)
 
 # Compilation rules
 %.o: %.cpp

@@ -19,11 +19,31 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <cstdlib>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <ctime>
 
 namespace {
 const char* SerialConfigPath = "/home/sensorlab/Desktop/esc-config/EscRS0.ini";
+
+std::string EnvironmentOrDefault(const char* name, const std::string& fallback)
+{
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : fallback;
+}
+
+std::string EnvironmentValue(const char* name)
+{
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+}
+
+bool FileExists(const std::string& path)
+{
+    struct stat attributes;
+    return stat(path.c_str(), &attributes) == 0;
+}
 
 struct SerialConfig {
     std::string portName;
@@ -257,6 +277,9 @@ bool Driver::Setup(
     messageCodec_.SetDebugLevel(debugLevel_);
     serialComm_.SetDebugLevel(debugLevel_);
 
+    if (!SetupMqtt())
+        return false;
+
     if (debugLevel_ > 0) {
         std::cout << "[Driver::Setup] Driver Index: " << driverIndex_ << std::endl;
         std::cout << "[Driver::Setup] Debug Level: " << debugLevel_ << std::endl;
@@ -307,6 +330,46 @@ bool Driver::Setup(
     return true;
 }
 
+bool Driver::SetupMqtt()
+{
+    const char* homeVariable = std::getenv("HOME");
+    const std::string home = homeVariable != nullptr ? homeVariable : "/home/sensorlab";
+    const std::string certificateDirectory =
+        EnvironmentOrDefault("MQTT_CERT_DIR", home + "/.config/kcelioclient/certs");
+    const std::string host =
+        EnvironmentOrDefault("MQTT_HOST", "10.110.183.17");
+    const std::string port = EnvironmentOrDefault("MQTT_PORT", "8883");
+    const std::string clientId =
+        EnvironmentOrDefault("MQTT_CLIENT_ID", "escDriver_to_MQTT");
+    const std::string caFile =
+        EnvironmentOrDefault("MQTT_CA_FILE", certificateDirectory + "/ca.pem");
+    const std::string certificateFile =
+        EnvironmentOrDefault("MQTT_CERT_FILE", certificateDirectory + "/cert.pem");
+    const std::string privateKeyFile =
+        EnvironmentOrDefault("MQTT_KEY_FILE", certificateDirectory + "/key.pem");
+
+    mqttDomain_ = EnvironmentOrDefault("MQTT_DOMAIN", "1011");
+    mqttSet_ = EnvironmentOrDefault("MQTT_SET", "1");
+    equipmentNumber_ = EnvironmentValue("MQTT_EQUIPMENT_NUMBER");
+
+    if (equipmentNumber_.empty()) {
+        std::cerr << "[MQTT] ERROR: Set MQTT_EQUIPMENT_NUMBER" << std::endl;
+        return false;
+    }
+
+    if (!FileExists(caFile) || !FileExists(certificateFile) ||
+        !FileExists(privateKeyFile)) {
+        std::cerr << "[MQTT] ERROR: Missing TLS files. Expected: "
+                  << caFile << ", " << certificateFile << ", "
+                  << privateKeyFile << std::endl;
+        return false;
+    }
+
+    mqttClient_.Configure(
+        host, port, clientId, caFile, certificateFile, privateKeyFile);
+    return mqttClient_.Connect();
+}
+
 bool Driver::Start()
 {
     if (debugLevel_ > 0)
@@ -332,6 +395,7 @@ void Driver::Stop()
     }
     running_ = false;
     serialComm_.ClosePort();
+    mqttClient_.Disconnect();
 
     std::cout << "[Driver::Stop] Driver stopped" << std::endl;
 }
@@ -436,9 +500,19 @@ void Driver::ProcessData()
                 PrintDataPoint(values[i]);
         }
         if (!values.empty()) {
-            std::cout << "[MQTT] Payload: "
-                      << MQTTPayload::Build(std::to_string(address), values)
-                      << std::endl;
+            const std::string payloadEquipmentNumber = equipmentNumber_.empty()
+                ? std::to_string(address)
+                : equipmentNumber_;
+            const std::string payload =
+                MQTTPayload::Build(payloadEquipmentNumber, values);
+            const std::string topic =
+                MQTTPayload::BuildTopic(
+                    mqttDomain_, mqttSet_, std::to_string(address));
+            if (debugLevel_ > 0)
+                std::cout << "[MQTT] Payload: " << payload << std::endl;
+            if (!mqttClient_.Publish(topic, payload))
+                std::cerr << "[Driver::ProcessData] MQTT publish failed"
+                          << std::endl;
         }
         return true;
     };
