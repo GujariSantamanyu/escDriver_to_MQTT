@@ -96,6 +96,17 @@ std::string MQTTPayload::Build(
     const std::string& equipmentNumber,
     const std::vector<DataPointReply>& dataPoints)
 {
+    const std::string statePayload =
+        BuildWithoutTime(equipmentNumber, dataPoints);
+
+    return "{\"time\":\"" + CurrentUtcTime() + "\"," +
+        statePayload.substr(1);
+}
+
+std::string MQTTPayload::BuildWithoutTime(
+    const std::string& equipmentNumber,
+    const std::vector<DataPointReply>& dataPoints)
+{
     const Values values = ReadValues(dataPoints);
     const uint32 status = values.operationStatus;
     const bool running = (status & (1U << 2)) != 0;
@@ -158,7 +169,6 @@ std::string MQTTPayload::Build(
 
     std::ostringstream payload;
     payload << "{"
-            << "\"time\":\"" << CurrentUtcTime() << "\","
             << "\"recreated\":false,"
             << "\"eq\":\"" << EscapeJson(equipmentNumber) << "\","
             << "\"system_state\":\"" << systemState << "\","

@@ -24,6 +24,10 @@ public:
         const std::string& equipmentNumber,
         const std::vector<DataPointReply>& dataPoints);
 
+    static std::string BuildWithoutTime(
+        const std::string& equipmentNumber,
+        const std::vector<DataPointReply>& dataPoints);
+
     static std::string BuildTopic(
         const std::string& domain,
         const std::string& set,

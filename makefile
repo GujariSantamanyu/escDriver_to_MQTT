@@ -6,6 +6,7 @@ CXXFLAGS = -g -std=c++17 -Wall -fPIC
 LDFLAGS = -lpthread
 
 SOURCES = Driver.cpp \
+          DeviceEnrollment.cpp \
           MQTTPayload.cpp \
           mqttclient.cpp \
           main.cpp
@@ -19,7 +20,7 @@ BINFILENAME = escDriver_to_MQTT
 all: $(BINFILENAME)
 
 $(BINFILENAME): $(OBJECTS)
-	$(CXX) $(CXXFLAGS) -o $@ $(OBJECTS) -lpaho-mqttpp3 -lpaho-mqtt3as $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) -o $@ $(OBJECTS) -lpaho-mqttpp3 -lpaho-mqtt3as -lssl -lcrypto $(LDFLAGS)
 
 # Compilation rules
 %.o: %.cpp

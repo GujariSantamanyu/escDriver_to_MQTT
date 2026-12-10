@@ -11,6 +11,7 @@
  */
 
 #include "Driver.h"
+#include "DeviceEnrollment.h"
 #include "DataPoint.h"
 #include "MQTTPayload.h"
 #include <iostream>
@@ -20,7 +21,6 @@
 #include <limits>
 #include <stdexcept>
 #include <cstdlib>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <ctime>
 
@@ -37,12 +37,6 @@ std::string EnvironmentValue(const char* name)
 {
     const char* value = std::getenv(name);
     return value != nullptr ? std::string(value) : std::string();
-}
-
-bool FileExists(const std::string& path)
-{
-    struct stat attributes;
-    return stat(path.c_str(), &attributes) == 0;
 }
 
 struct SerialConfig {
@@ -242,6 +236,50 @@ void PrintDataPoint(const DataPointReply& point)
         PrintOperationStatus(value);
     }
 }
+
+bool IsCompleteStatusReply(const std::vector<DataPointReply>& values)
+{
+    bool hasOperationStatus = false;
+    bool hasRunningSpeed = false;
+    bool hasBrakingDistance = false;
+
+    for (const DataPointReply& point : values) {
+        if (!point.acknowledged)
+            continue;
+
+        if (point.id == ECO3000_DP_OPER_STATUS &&
+            point.type == 2 && point.raw.size() == 4)
+            hasOperationStatus = true;
+        else if (point.id == ECO3000_DP_SPEED &&
+                 point.type == 1 && point.raw.size() == 2)
+            hasRunningSpeed = true;
+        else if (point.id == ECO3000_DP_BRAKE_DISTANCE &&
+                 point.type == 1 && point.raw.size() == 2)
+            hasBrakingDistance = true;
+    }
+
+    return hasOperationStatus && hasRunningSpeed && hasBrakingDistance;
+}
+
+bool IsStableStatusReply(const std::vector<DataPointReply>& values)
+{
+    uint32 operationStatus = 0;
+    uint32 runningSpeed = 0;
+
+    for (const DataPointReply& point : values) {
+        uint32 value = 0;
+        for (uint8 byte : point.raw)
+            value = (value << 8) | byte;
+
+        if (point.id == ECO3000_DP_OPER_STATUS)
+            operationStatus = value;
+        else if (point.id == ECO3000_DP_SPEED)
+            runningSpeed = value;
+    }
+
+    const bool running = (operationStatus & (1U << 2)) != 0;
+    return running ? runningSpeed > 0 : runningSpeed == 0;
+}
 }
 
 Driver::Driver() 
@@ -273,6 +311,7 @@ bool Driver::Setup(
     driverIndex_ = driverIndex;
     debugLevel_ = debugLevel;
     addresses_ = addresses;
+    lastPublishedPayloads_.clear();
 
     messageCodec_.SetDebugLevel(debugLevel_);
     serialComm_.SetDebugLevel(debugLevel_);
@@ -339,8 +378,6 @@ bool Driver::SetupMqtt()
     const std::string host =
         EnvironmentOrDefault("MQTT_HOST", "10.110.183.17");
     const std::string port = EnvironmentOrDefault("MQTT_PORT", "8883");
-    const std::string clientId =
-        EnvironmentOrDefault("MQTT_CLIENT_ID", "escDriver_to_MQTT");
     const std::string caFile =
         EnvironmentOrDefault("MQTT_CA_FILE", certificateDirectory + "/ca.pem");
     const std::string certificateFile =
@@ -357,16 +394,33 @@ bool Driver::SetupMqtt()
         return false;
     }
 
-    if (!FileExists(caFile) || !FileExists(certificateFile) ||
-        !FileExists(privateKeyFile)) {
-        std::cerr << "[MQTT] ERROR: Missing TLS files. Expected: "
-                  << caFile << ", " << certificateFile << ", "
-                  << privateKeyFile << std::endl;
+    enrollment::Config enrollmentConfig;
+    enrollmentConfig.host = host;
+    enrollmentConfig.certificateDirectory = certificateDirectory;
+    enrollmentConfig.caFile = caFile;
+    enrollmentConfig.certificateFile = certificateFile;
+    enrollmentConfig.privateKeyFile = privateKeyFile;
+    enrollmentConfig.deviceType =
+        EnvironmentOrDefault("ENROLLMENT_DEVICE_TYPE", "elink");
+    enrollmentConfig.equipmentNumber = equipmentNumber_;
+    enrollmentConfig.softwareVersion =
+        EnvironmentOrDefault("ENROLLMENT_SOFTWARE_VERSION", "0.0.1");
+    enrollmentConfig.hardwareType =
+        EnvironmentOrDefault("ENROLLMENT_HARDWARE_TYPE", "elink");
+    enrollmentConfig.barModule =
+        EnvironmentOrDefault("ENROLLMENT_BAR_MODULE", equipmentNumber_);
+
+    enrollment::Identity identity;
+    if (!enrollment::PrepareIdentity(enrollmentConfig, identity)) {
+        std::cerr << "[MQTT] ERROR: Device enrollment failed" << std::endl;
         return false;
     }
 
+    const std::string configuredClientId =
+        EnvironmentOrDefault("MQTT_CLIENT_ID", identity.deviceId);
     mqttClient_.Configure(
-        host, port, clientId, caFile, certificateFile, privateKeyFile);
+        host, port, configuredClientId,
+        identity.caFile, identity.certificateFile, identity.privateKeyFile);
     return mqttClient_.Connect();
 }
 
@@ -499,20 +553,40 @@ void Driver::ProcessData()
             for (size_t i = 0; i < values.size(); ++i)
                 PrintDataPoint(values[i]);
         }
-        if (!values.empty()) {
+        if (!values.empty() && IsCompleteStatusReply(values) &&
+            IsStableStatusReply(values)) {
             const std::string payloadEquipmentNumber = equipmentNumber_.empty()
                 ? std::to_string(address)
                 : equipmentNumber_;
-            const std::string payload =
-                MQTTPayload::Build(payloadEquipmentNumber, values);
+            const std::string statePayload =
+                MQTTPayload::BuildWithoutTime(payloadEquipmentNumber, values);
             const std::string topic =
                 MQTTPayload::BuildTopic(
                     mqttDomain_, mqttSet_, std::to_string(address));
-            if (debugLevel_ > 0)
-                std::cout << "[MQTT] Payload: " << payload << std::endl;
-            if (!mqttClient_.Publish(topic, payload))
-                std::cerr << "[Driver::ProcessData] MQTT publish failed"
-                          << std::endl;
+            const auto previous = lastPublishedPayloads_.find(address);
+            if (previous == lastPublishedPayloads_.end() ||
+                previous->second != statePayload) {
+                const std::string payload =
+                    MQTTPayload::Build(payloadEquipmentNumber, values);
+                if (debugLevel_ > 0)
+                    std::cout << "[MQTT] Payload: " << payload << std::endl;
+                if (mqttClient_.Publish(topic, payload)) {
+                    lastPublishedPayloads_[address] = statePayload;
+                } else {
+                    std::cerr << "[Driver::ProcessData] MQTT publish failed"
+                              << std::endl;
+                }
+            } else if (debugLevel_ > 1) {
+                std::cout << "[MQTT] State unchanged; publish skipped for address "
+                          << static_cast<int>(address) << std::endl;
+            }
+        } else if (!values.empty() && debugLevel_ > 0) {
+            if (!IsCompleteStatusReply(values))
+                std::cerr << "[MQTT] Incomplete status reply skipped for address "
+                          << static_cast<int>(address) << std::endl;
+            else
+                std::cout << "[MQTT] Transient status reply skipped for address "
+                          << static_cast<int>(address) << std::endl;
         }
         return true;
     };

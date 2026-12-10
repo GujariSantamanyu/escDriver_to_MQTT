@@ -39,6 +39,7 @@ class Driver {
     std::string mqttDomain_;
     std::string mqttSet_;
     std::string equipmentNumber_;
+    std::map<uint8, std::string> lastPublishedPayloads_;
 
     bool SetupMqtt();
 
